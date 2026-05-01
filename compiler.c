@@ -47,6 +47,11 @@ typedef struct {
   bool isCaptured;
 } Local;
 
+typedef struct {
+  uint16_t index;
+  bool isLocal;
+} Upvalue;
+
 typedef enum {
   TYPE_FUNCTION,
   TYPE_SCRIPT
@@ -57,6 +62,7 @@ typedef struct Compiler {
   ObjFunction* function;
   FunctionType type;
   Local* locals;
+  Upvalue upvalues[UINT8_COUNT];
   int localCount;
   int scopeDepth;
 } Compiler;
@@ -213,7 +219,11 @@ static void endScope() {
   while (current->localCount > 0 &&
          current->locals[current->localCount - 1].depth >
             current->scopeDepth) {
-    emitByte(OP_POP);
+    if (current->locals[current->localCount - 1].isCaptured) {
+      emitByte(OP_CLOSE_UPVALUE);
+    } else {
+      emitByte(OP_POP);
+    }
     current->localCount--;
   }
 }
@@ -242,6 +252,42 @@ static int resolveLocal(Compiler* compiler, Token* name) {
       }
       return i;
     }
+  }
+
+  return -1;
+}
+static int addUpvalue(Compiler* compiler, uint16_t index,
+                      bool isLocal) {
+  int upvalueCount = compiler->function->upvalueCount;
+
+  for (int i = 0; i < upvalueCount; i++) {
+    Upvalue* upvalue = &compiler->upvalues[i];
+    if (upvalue->index == index && upvalue->isLocal == isLocal) {
+      return i;
+    }
+  }
+
+  if (upvalueCount == UINT8_COUNT) {
+    error("Too many closure variables in function.");
+    return 0;
+  }
+
+  compiler->upvalues[upvalueCount].isLocal = isLocal;
+  compiler->upvalues[upvalueCount].index = index;
+  return compiler->function->upvalueCount++;
+}
+static int resolveUpvalue(Compiler* compiler, Token* name) {
+  if (compiler->enclosing == NULL) return -1;
+
+  int local = resolveLocal(compiler->enclosing, name);
+  if (local != -1) {
+    compiler->enclosing->locals[local].isCaptured = true;
+    return addUpvalue(compiler, (uint16_t)local, true);
+  }
+
+  int upvalue = resolveUpvalue(compiler->enclosing, name);
+  if (upvalue != -1) {
+    return addUpvalue(compiler, (uint16_t)upvalue, false);
   }
 
   return -1;
@@ -373,11 +419,18 @@ static void or_(bool canAssign) {
 static void namedVariable(Token name, bool canAssign) {
   uint8_t getOp, setOp;
   int local = resolveLocal(current, &name);
+  bool isLocal = false;
+  bool isUpvalue = false;
   int arg;
   if (local != -1) {
+    isLocal = true;
     arg = local;
     getOp = OP_GET_LOCAL;
     setOp = OP_SET_LOCAL;
+  } else if ((arg = resolveUpvalue(current, &name)) != -1) {
+    isUpvalue = true;
+    getOp = OP_GET_UPVALUE;
+    setOp = OP_SET_UPVALUE;
   } else {
     arg = identifierConstant(&name);
     getOp = OP_GET_GLOBAL;
@@ -386,16 +439,20 @@ static void namedVariable(Token name, bool canAssign) {
 
   if (canAssign && match(TOKEN_EQUAL)) {
     expression();
-    if (local != -1) {
+    if (isLocal) {
       emitByte(setOp);
       emitShort((uint16_t)arg);
+    } else if (isUpvalue) {
+      emitBytes(setOp, (uint8_t)arg);
     } else {
       emitBytes(setOp, (uint8_t)arg);
     }
   } else {
-    if (local != -1) {
+    if (isLocal) {
       emitByte(getOp);
       emitShort((uint16_t)arg);
+    } else if (isUpvalue) {
+      emitBytes(getOp, (uint8_t)arg);
     } else {
       emitBytes(getOp, (uint8_t)arg);
     }
@@ -522,7 +579,12 @@ static void function(FunctionType type) {
   ObjFunction* function = endCompiler();
   innermostLoopStart = enclosingLoopStart;
   innermostLoopScopeDepth = enclosingLoopScopeDepth;
-  emitBytes(OP_CONSTANT, makeConstant(OBJ_VAL(function)));
+  emitBytes(OP_CLOSURE, makeConstant(OBJ_VAL(function)));
+
+  for (int i = 0; i < function->upvalueCount; i++) {
+    emitByte(compiler.upvalues[i].isLocal ? 1 : 0);
+    emitShort(compiler.upvalues[i].index);
+  }
 }
 static void funDeclaration() {
   uint8_t global = parseVariable("Expect function name.");
@@ -644,7 +706,11 @@ static void continueStatement() {
   for (int i = current->localCount - 1;
        i >= 0 && current->locals[i].depth > innermostLoopScopeDepth;
        i--) {
-    emitByte(OP_POP);
+    if (current->locals[i].isCaptured) {
+      emitByte(OP_CLOSE_UPVALUE);
+    } else {
+      emitByte(OP_POP);
+    }
   }
 
   emitLoop(innermostLoopStart);

@@ -1,6 +1,7 @@
 #include <stdio.h>
 
 #include "debug.h"
+#include "object.h"
 #include "value.h"
 
 void disassembleChunk(Chunk* chunk, const char* name) {
@@ -43,6 +44,25 @@ static int shortInstruction(const char* name, Chunk* chunk,
   printf("%-16s %4d\n", name, slot);
   return offset + 3;
 }
+static int closureInstruction(Chunk* chunk, int offset) {
+  offset++;
+  uint8_t constant = chunk->code[offset++];
+  printf("%-16s %4d ", "OP_CLOSURE", constant);
+  printValue(chunk->constants.values[constant]);
+  printf("\n");
+
+  ObjFunction* function = AS_FUNCTION(chunk->constants.values[constant]);
+  for (int j = 0; j < function->upvalueCount; j++) {
+    int isLocal = chunk->code[offset++];
+    uint16_t index = (uint16_t)((chunk->code[offset] << 8) |
+                                chunk->code[offset + 1]);
+    offset += 2;
+    printf("%04d      |                     %s %d\n",
+           offset - 3, isLocal ? "local" : "upvalue", index);
+  }
+
+  return offset;
+}
 int disassembleInstruction(Chunk* chunk, int offset) {
   printf("%04d ", offset);
   if (offset > 0 &&
@@ -68,6 +88,10 @@ int disassembleInstruction(Chunk* chunk, int offset) {
       return shortInstruction("OP_GET_LOCAL", chunk, offset);
     case OP_SET_LOCAL:
       return shortInstruction("OP_SET_LOCAL", chunk, offset);
+    case OP_GET_UPVALUE:
+      return byteInstruction("OP_GET_UPVALUE", chunk, offset);
+    case OP_SET_UPVALUE:
+      return byteInstruction("OP_SET_UPVALUE", chunk, offset);
     case OP_GET_GLOBAL:
       return constantInstruction("OP_GET_GLOBAL", chunk, offset);
     case OP_DEFINE_GLOBAL:
@@ -103,6 +127,10 @@ int disassembleInstruction(Chunk* chunk, int offset) {
       return jumpInstruction("OP_LOOP", -1, chunk, offset);
     case OP_CALL:
       return byteInstruction("OP_CALL", chunk, offset);
+    case OP_CLOSURE:
+      return closureInstruction(chunk, offset);
+    case OP_CLOSE_UPVALUE:
+      return simpleInstruction("OP_CLOSE_UPVALUE", offset);
     case OP_RETURN:
       return simpleInstruction("OP_RETURN", offset);
     default:
