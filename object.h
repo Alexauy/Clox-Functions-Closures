@@ -25,7 +25,8 @@ typedef enum {
   OBJ_STRING,
 } ObjType;
 
-typedef bool (*NativeFn)(int argCount, Value* args);
+typedef bool (*NativeFn)(int argCount, Value* args,
+                         Value* result);
 
 struct Obj {
   ObjType type;

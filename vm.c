@@ -11,14 +11,17 @@
 #include "vm.h"
 
 VM vm; // [one]
-static bool clockNative(int argCount, Value* args) {
+static bool clockNative(int argCount, Value* args,
+                        Value* result) {
   (void)argCount;
-  args[-1] = NUMBER_VAL((double)clock() / CLOCKS_PER_SEC);
+  (void)args;
+  *result = NUMBER_VAL((double)clock() / CLOCKS_PER_SEC);
   return true;
 }
-static bool errNative(int argCount, Value* args) {
+static bool errNative(int argCount, Value* args, Value* result) {
   (void)argCount;
-  args[-1] = OBJ_VAL(copyString("Error!", 6));
+  (void)args;
+  *result = OBJ_VAL(copyString("Error!", 6));
   return false;
 }
 static void resetStack() {
@@ -112,13 +115,19 @@ static bool callValue(Value callee, int argCount) {
           return false;
         }
 
-        if (native->function(argCount, vm.stackTop - argCount)) {
-          vm.stackTop -= argCount;
+        Value result = NIL_VAL;
+        if (native->function(argCount, vm.stackTop - argCount,
+                             &result)) {
+          vm.stackTop -= argCount + 1;
+          push(result);
           return true;
         }
 
-        runtimeError("%s",
-                     AS_STRING(vm.stackTop[-argCount - 1])->chars);
+        if (IS_STRING(result)) {
+          runtimeError("%s", AS_CSTRING(result));
+        } else {
+          runtimeError("Native function failed.");
+        }
         return false;
       }
       default:
