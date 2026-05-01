@@ -1,10 +1,4 @@
-print "before native error";
-print clock();
+print len("");
+print len("lox");
+print len("lalalala");
 
-fun failFromNative() {
-  err();
-  print "unreachable";
-}
-
-failFromNative();
-print "also unreachable";

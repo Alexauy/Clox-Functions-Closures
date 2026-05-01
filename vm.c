@@ -24,6 +24,19 @@ static bool errNative(int argCount, Value* args, Value* result) {
   *result = OBJ_VAL(copyString("Error!", 6));
   return false;
 }
+
+static bool lenNative(int argCount, Value* args, Value* result){
+  (void)argCount;
+
+  if(!IS_STRING(args[0])){
+    *result = OBJ_VAL(copyString("Argument to len() must be a string.", 35));
+    return false;
+  }
+
+  *result = NUMBER_VAL(AS_STRING(args[0])->length);
+  return true;
+}
+
 static void resetStack() {
   vm.stackTop = vm.stack;
   vm.frameCount = 0;
@@ -66,6 +79,7 @@ void initVM() {
   initTable(&vm.strings);
   defineNative("clock", 0, clockNative);
   defineNative("err", 0, errNative);
+  defineNative("len", 1, lenNative);
 }
 
 void freeVM() {
