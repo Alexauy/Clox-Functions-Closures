@@ -51,7 +51,7 @@ static void runtimeError(const char* format, ...) {
 
   for (int i = vm.frameCount - 1; i >= 0; i--) {
     CallFrame* frame = &vm.frames[i];
-    ObjFunction* function = frame->closure->function;
+    ObjFunction* function = frame->function;
     size_t instruction = frame->ip - function->chunk.code - 1;
     fprintf(stderr, "[line %d] in ",
             function->chunk.lines[instruction]);
@@ -99,10 +99,11 @@ Value pop() {
 static Value peek(int distance) {
   return vm.stackTop[-1 - distance];
 }
-static bool call(ObjClosure* closure, int argCount) {
-  if (argCount != closure->function->arity) {
+static bool callFunction(ObjFunction* function, ObjClosure* closure,
+                         int argCount) {
+  if (argCount != function->arity) {
     runtimeError("Expected %d arguments but got %d.",
-                 closure->function->arity, argCount);
+                 function->arity, argCount);
     return false;
   }
 
@@ -112,10 +113,14 @@ static bool call(ObjClosure* closure, int argCount) {
   }
 
   CallFrame* frame = &vm.frames[vm.frameCount++];
+  frame->function = function;
   frame->closure = closure;
-  frame->ip = closure->function->chunk.code;
+  frame->ip = function->chunk.code;
   frame->slots = vm.stackTop - argCount - 1;
   return true;
+}
+static bool callClosure(ObjClosure* closure, int argCount) {
+  return callFunction(closure->function, closure, argCount);
 }
 static ObjUpvalue* captureUpvalue(Value* local) {
   ObjUpvalue* prevUpvalue = NULL;
@@ -153,7 +158,9 @@ static bool callValue(Value callee, int argCount) {
   if (IS_OBJ(callee)) {
     switch (OBJ_TYPE(callee)) {
       case OBJ_CLOSURE:
-        return call(AS_CLOSURE(callee), argCount);
+        return callClosure(AS_CLOSURE(callee), argCount);
+      case OBJ_FUNCTION:
+        return callFunction(AS_FUNCTION(callee), NULL, argCount);
       case OBJ_NATIVE: {
         ObjNative* native = AS_NATIVE_OBJ(callee);
         if (argCount != native->arity) {
@@ -209,7 +216,7 @@ static InterpretResult run() {
 #define READ_SHORT() \
     (ip += 2, (uint16_t)((ip[-2] << 8) | ip[-1]))
 #define READ_CONSTANT() \
-    (frame->closure->function->chunk.constants.values[READ_BYTE()])
+    (frame->function->chunk.constants.values[READ_BYTE()])
 #define READ_STRING() AS_STRING(READ_CONSTANT())
 #define STORE_FRAME_IP() (frame->ip = ip)
 #define BINARY_OP(valueType, op) \
@@ -234,9 +241,9 @@ static InterpretResult run() {
       printf(" ]");
     }
     printf("\n");
-    disassembleInstruction(&frame->closure->function->chunk,
+    disassembleInstruction(&frame->function->chunk,
                            (int)(ip -
-                                 frame->closure->function->chunk.code));
+                                 frame->function->chunk.code));
 #endif
 
     uint8_t instruction;
@@ -366,15 +373,21 @@ static InterpretResult run() {
       }
       case OP_CLOSURE: {
         ObjFunction* function = AS_FUNCTION(READ_CONSTANT());
-        ObjClosure* closure = newClosure(function);
-        push(OBJ_VAL(closure));
-        for (int i = 0; i < closure->upvalueCount; i++) {
+        ObjClosure* closure = NULL;
+        if (function->upvalueCount == 0) {
+          push(OBJ_VAL(function));
+        } else {
+          closure = newClosure(function);
+          push(OBJ_VAL(closure));
+        }
+
+        for (int i = 0; i < function->upvalueCount; i++) {
           uint8_t isLocal = READ_BYTE();
           uint16_t index = READ_SHORT();
-          if (isLocal) {
+          if (closure != NULL && isLocal) {
             closure->upvalues[i] =
                 captureUpvalue(frame->slots + index);
-          } else {
+          } else if (closure != NULL) {
             closure->upvalues[i] =
                 frame->closure->upvalues[index];
           }
@@ -422,11 +435,14 @@ InterpretResult interpret(const char* source) {
     return INTERPRET_COMPILE_ERROR;
   }
 
-  push(OBJ_VAL(function));
-  ObjClosure* closure = newClosure(function);
-  pop();
-  push(OBJ_VAL(closure));
-  call(closure, 0);
+  if (function->upvalueCount == 0) {
+    push(OBJ_VAL(function));
+    callFunction(function, NULL, 0);
+  } else {
+    ObjClosure* closure = newClosure(function);
+    push(OBJ_VAL(closure));
+    callClosure(closure, 0);
+  }
 
   InterpretResult result = run();
   return result;
